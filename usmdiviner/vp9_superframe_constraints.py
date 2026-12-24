@@ -686,7 +686,7 @@ def _plain_byte_can_be(payload: bytes, offset: int, value: int) -> tuple[bool, b
     known = _keyless_plain_byte(payload, offset)
     if known is not None:
         return known == value, True
-    if _is_direct_vm1_offset(offset):
+    if _is_direct_vm1_offset(offset, len(payload)):
         return True, False
     return None
 
@@ -714,12 +714,12 @@ def _keyless_plain_byte(payload: bytes, payload_offset: int) -> int | None:
     if payload_offset < VIDEO_CRACK_START:
         head_block = (payload_offset - VIDEO_MASK_START) // 32
         column = (payload_offset - VIDEO_MASK_START) & 0x1F
-        if head_block % 2 != 0:
+        if (head_block & 2) != 0:
             return None
-        current_s = _encrypted_prefix_xor(payload, head_block, column)
-        if current_s is None:
+        parity_xor = _head_parity_tail_xor(payload, head_block, column)
+        if parity_xor is None:
             return None
-        return payload[payload_offset] ^ current_s ^ 0xFF
+        return payload[payload_offset] ^ parity_xor ^ 0xFF
 
     relative = payload_offset - VIDEO_CRACK_START
     block_index = relative // 32
@@ -736,7 +736,7 @@ def _single_vm1_relation(payload: bytes, payload_offset: int) -> tuple[int, int,
       plaintext = known_xor ^ vm1[column] ^ (0xFF if xor_ff else 0)
 
     This covers the direct single-byte vm1 positions in both encrypted regions:
-      - 0x60..0x7F, 0xA0..0xBF, 0xE0..0xFF, 0x120..0x13F
+      - 0x80..0xBF, 0x100..0x13F
       - even 32-byte blocks at 0x140 and later
     """
     if payload_offset < 0 or payload_offset >= len(payload):
@@ -745,12 +745,12 @@ def _single_vm1_relation(payload: bytes, payload_offset: int) -> tuple[int, int,
     if VIDEO_MASK_START <= payload_offset < VIDEO_CRACK_START:
         head_block = (payload_offset - VIDEO_MASK_START) // 32
         column = (payload_offset - VIDEO_MASK_START) & 0x1F
-        if head_block % 2 == 0:
+        if (head_block & 2) == 0:
             return None
-        current_s = _encrypted_prefix_xor(payload, head_block, column)
-        if current_s is None:
+        parity_xor = _head_parity_tail_xor(payload, head_block, column)
+        if parity_xor is None:
             return None
-        return column, payload[payload_offset] ^ current_s, False
+        return column, payload[payload_offset] ^ parity_xor, False
 
     if payload_offset >= VIDEO_CRACK_START:
         relative = payload_offset - VIDEO_CRACK_START
@@ -776,11 +776,32 @@ def _encrypted_prefix_xor(payload: bytes, block_index: int, column: int) -> int 
     return value
 
 
-def _is_direct_vm1_offset(payload_offset: int) -> bool:
-    if VIDEO_MASK_START <= payload_offset < VIDEO_CRACK_START:
-        return ((payload_offset - VIDEO_MASK_START) // 32) % 2 != 0
-    if payload_offset < VIDEO_CRACK_START:
+def _head_parity_tail_xor(payload: bytes, head_block: int, column: int) -> int | None:
+    value = 0
+    for block in range(head_block % 2, head_block + 1, 2):
+        pos = VIDEO_CRACK_START + block * 32 + column
+        if pos >= len(payload):
+            return None
+        value ^= payload[pos]
+    return value
+
+
+def _is_direct_vm1_offset(
+    payload_offset: int,
+    payload_len: int | None = None,
+) -> bool:
+    if payload_offset < VIDEO_MASK_START:
         return False
+    if payload_len is not None and payload_offset >= payload_len:
+        return False
+    if payload_offset < VIDEO_CRACK_START:
+        if (((payload_offset - VIDEO_MASK_START) // 32) & 2) == 0:
+            return False
+        if payload_len is not None:
+            tail_pos = VIDEO_CRACK_START + (payload_offset - VIDEO_MASK_START)
+            if tail_pos >= payload_len:
+                return False
+        return True
     relative = payload_offset - VIDEO_CRACK_START
     return (relative // 32) % 2 == 0
 
